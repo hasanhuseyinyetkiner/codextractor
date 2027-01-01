@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import os
+import re
+import sys
 import argparse
 import fnmatch
 from pathlib import Path
@@ -16,6 +18,10 @@ DEFAULT_IGNORE_EXTS = {
     '.pdf', '.exe', '.dll', '.so', '.dylib', '.png', '.jpg', '.jpeg',
     '.gif', '.zip', '.tar', '.gz', '.lock', '.pyc', '.ico', '.svg'
 }
+
+# Files that usually hold secrets; never packed, even without a .gitignore
+SECRET_FILE_PATTERNS = ('.env', '.env.*', '*.pem', '*.key')
+SECRET_FILE_EXCEPTIONS = {'.env.example', '.env.sample', '.env.template'}
 
 # Named extension groups for one-step selection
 EXTENSION_GROUPS = {
@@ -49,37 +55,99 @@ def normalize_allowed_exts(requested_exts: list = None) -> set | None:
 
     return normalized_exts or None
 
+def _glob_to_regex(glob: str) -> str:
+    """Translates a .gitignore glob; unlike fnmatch, '*' and '?' do not cross '/'."""
+    regex = ''
+    i = 0
+    while i < len(glob):
+        char = glob[i]
+        if glob.startswith('**/', i) and (i == 0 or glob[i - 1] == '/'):
+            regex += '(?:.*/)?'
+            i += 3
+        elif glob[i:] == '**' and (i == 0 or glob[i - 1] == '/'):
+            regex += '.+'
+            i += 2
+        elif char == '*':
+            regex += '[^/]*'
+            i += 1
+        elif char == '?':
+            regex += '[^/]'
+            i += 1
+        elif char == '[' and (end := glob.find(']', i + 2)) != -1:
+            body = glob[i + 1:end].replace('\\', '\\\\').replace('[', '\\[')
+            if body[0] in '!^':
+                body = '^/' + body[1:]
+            regex += f'[{body}]'
+            i = end + 1
+        elif char == '\\' and i + 1 < len(glob):
+            regex += re.escape(glob[i + 1])
+            i += 2
+        else:
+            regex += re.escape(char)
+            i += 1
+    return regex
+
+def parse_gitignore_rule(line: str):
+    """Returns (regex, negated, dir_only), or None for blank lines and comments."""
+    line = line.strip()
+    if not line or line.startswith('#'):
+        return None
+    negated = line.startswith('!')
+    if negated:
+        line = line[1:]
+    dir_only = line.endswith('/')
+    line = line.rstrip('/')
+    if not line:
+        return None
+    # A slash before the end ties the pattern to the .gitignore folder.
+    prefix = '' if '/' in line else '(?:.*/)?'
+    try:
+        regex = re.compile(prefix + _glob_to_regex(line.lstrip('/')))
+    except re.error:
+        print(f"⚠️  Skipped an unsupported .gitignore pattern: {line}")
+        return None
+    return regex, negated, dir_only
+
 def load_gitignore_patterns(target_dir: Path):
-    """Loads patterns from .gitignore if it exists."""
-    patterns = []
+    """Loads rules from the .gitignore in the target folder, if it exists."""
     gitignore_path = target_dir / '.gitignore'
-    if gitignore_path.exists():
-        with open(gitignore_path, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith('#'):
-                    patterns.append(line)
-    return patterns
+    if not gitignore_path.exists():
+        return []
+    with open(gitignore_path, 'r', encoding='utf-8-sig') as f:
+        return [rule for rule in map(parse_gitignore_rule, f) if rule]
+
+def matches_gitignore(rel_path: str, is_dir: bool, rules: list) -> bool:
+    """Applies the rules in order; the last one that matches wins, as in Git."""
+    ignored = False
+    for regex, negated, dir_only in rules:
+        if (is_dir or not dir_only) and regex.fullmatch(rel_path):
+            ignored = not negated
+    return ignored
 
 def should_ignore(path: Path, target_path: Path, gitignore_patterns: list, verbose: bool) -> bool:
-    """Checks if a path should be ignored based on defaults and .gitignore."""
-    rel_path = path.relative_to(target_path)
+    """Checks if a file or folder should be ignored based on defaults and .gitignore."""
+    is_dir = path.is_dir()
+    rel_path = path.relative_to(target_path).as_posix()
 
-    # Check default ignored dirs
-    if any(part in DEFAULT_IGNORE_DIRS for part in rel_path.parts):
-        return True
-
-    # Check extension
-    if path.suffix.lower() in DEFAULT_IGNORE_EXTS:
-        return True
-
-    # Check .gitignore patterns
-    for pattern in gitignore_patterns:
-        # Simple glob matching
-        if fnmatch.fnmatch(str(rel_path), pattern) or fnmatch.fnmatch(path.name, pattern):
-            if verbose:
-                print(f"  [Ignored by .gitignore]: {rel_path}")
+    if is_dir:
+        if path.name in DEFAULT_IGNORE_DIRS or path.name.startswith('.'):
             return True
+    else:
+        if path.suffix.lower() in DEFAULT_IGNORE_EXTS:
+            return True
+
+        name = path.name.lower()
+        if name not in SECRET_FILE_EXCEPTIONS and any(
+            fnmatch.fnmatch(name, pattern) for pattern in SECRET_FILE_PATTERNS
+        ):
+            if verbose:
+                print(f"  [Skipped, may hold secrets]: {rel_path}")
+            return True
+
+    if matches_gitignore(rel_path, is_dir, gitignore_patterns):
+        if verbose:
+            print(f"  [Ignored by .gitignore]: {rel_path}")
+        return True
 
     return False
 
@@ -116,10 +184,16 @@ def generate_context(target_dir: str, output_file: str, allowed_exts: list = Non
 
         for root, dirs, files in os.walk(target_path):
             # In-place modification of dirs to skip ignored ones
-            dirs[:] = [d for d in dirs if d not in DEFAULT_IGNORE_DIRS and not d.startswith('.')]
+            dirs[:] = [
+                d for d in dirs
+                if not should_ignore(Path(root) / d, target_path, gitignore_patterns, verbose)
+            ]
 
             for file in files:
                 filepath = Path(root) / file
+
+                if filepath == out_path:
+                    continue  # Don't include the output file itself
 
                 if should_ignore(filepath, target_path, gitignore_patterns, verbose):
                     continue
@@ -128,19 +202,17 @@ def generate_context(target_dir: str, output_file: str, allowed_exts: list = Non
                     continue
 
                 if is_text_file(filepath):
-                    relative_path = filepath.relative_to(target_path)
-
-                    if str(relative_path) == str(out_path.relative_to(target_path)):
-                        continue # Don't include the output file itself
-
+                    relative_path = filepath.relative_to(target_path).as_posix()
                     ext = filepath.suffix.lstrip('.') or 'text'
-                    out.write(f"## File: `{relative_path}`\n\n")
-                    out.write(f"```{ext}\n")
 
                     try:
                         with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
-                            out.write(f.read().strip() + "\n")
-                        out.write("```\n\n---\n\n")
+                            content = f.read().strip()
+                        # The fence must be longer than any run of backticks in the file
+                        longest = max(map(len, re.findall(r'`+', content)), default=0)
+                        fence = '`' * max(3, longest + 1)
+                        out.write(f"## File: `{relative_path}`\n\n")
+                        out.write(f"{fence}{ext}\n{content}\n{fence}\n\n---\n\n")
                         processed_count += 1
                         if verbose:
                             print(f"✅ Processed: {relative_path}")
@@ -151,6 +223,9 @@ def generate_context(target_dir: str, output_file: str, allowed_exts: list = Non
     print(f"📄 Saved to: {out_path}")
 
 if __name__ == "__main__":
+    # Consoles without emoji support (e.g. redirected output on Windows) must not crash the run
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='replace')
     parser = argparse.ArgumentParser(description="Pack your project into a single Markdown for ChatGPT/Claude.")
     parser.add_argument("dir", nargs="?", default=".", help="Target directory (default: current)")
     parser.add_argument("-o", "--output", default="llm_context.md", help="Output filename (default: llm_context.md)")
