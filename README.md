@@ -1,12 +1,10 @@
 # 🚀 LLM Context Generator
 
-![Terminal Demo](images/terminal_demo.png)
-
 [![Python CI](https://github.com/hasanhuseyinyetkiner/codextractor/actions/workflows/ci.yml/badge.svg)](https://github.com/hasanhuseyinyetkiner/codextractor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 > **"Stop copying and pasting file by file."**
-> A zero-dependency, high-performance CLI tool that packs your entire codebase into a single, LLM-friendly Markdown file. Optimized for ChatGPT, Claude, and Gemini.
+> A zero-dependency CLI tool that packs your entire codebase into a single, LLM-friendly Markdown file. Optimized for ChatGPT, Claude, and Gemini.
 
 ---
 
@@ -14,7 +12,8 @@
 
 - 📦 **Zero Dependencies**: Uses only Python standard libraries. Scales anywhere.
 - 🔍 **Intelligent Filtering**: Automatically skips binaries, lock files, and common noise (`node_modules`, `.git`, `venv`).
-- 📝 **.gitignore Support**: Respects your existing `.gitignore` patterns.
+- 📝 **.gitignore Support**: Follows the `.gitignore` in the target folder, including folder (`secrets/`), root (`/build`), `**` and `!` rules. Nested and global ignore files are not read.
+- 🔒 **Secret Files Skipped**: `.env` files, `*.pem` and `*.key` are skipped; `.env.example`, `.env.sample` and `.env.template` are kept. File contents are not scanned for secrets, so check the output before sharing it.
 - 🎯 **Extension Filtering**: Only include what you need (e.g., just `.py` and `.js`, or one grouped selection like `@content`).
 - 🤖 **LLM Optimized**: Outputs structured Markdown with relative path headers and code blocks.
 
@@ -37,7 +36,7 @@ python3 llm_context.py /path/to/project -o codebase.md -e @content -v
 `@content` bundles the requested text-based extensions into a single selection:
 `.yml`, `.md`, `.sample`, `.sh`, `.json`, `.mmd`, `.txt`, `.cpp`, `.html`, `.idx`, `.js`, `.pack`, `.template`, `.xml`.
 
-> Note: `.pdf` is still skipped by the current text-only reader. If you want PDF extraction too, we can add a dedicated parser in a follow-up.
+> Note: `.pdf` is still skipped by the current text-only reader.
 
 ---
 
@@ -47,7 +46,7 @@ In a world full of "bloated" tools, this project takes a different path. Here ar
 
 ### 1. Minimalistic Design vs. External Libraries
 - **Decision**: Avoided using libraries like `pathspec` for `.gitignore` parsing.
-- **Trade-off**: While `pathspec` is more compliant with Git's complex globbing, it requires a `pip install`. This tool chooses **portability**. We implemented a robust `fnmatch` based approach that covers 95% of use cases while remaining a single-file, zero-dependency script.
+- **Trade-off**: While `pathspec` is more compliant with Git's complex globbing, it requires a `pip install`. This tool chooses **portability**. A small built-in matcher covers the common rules in one `.gitignore` file, so the tool stays a single file with no dependencies.
 
 ### 2. Functional Programming vs. OOP
 - **Decision**: The logic is kept in focused functions rather than complex classes.

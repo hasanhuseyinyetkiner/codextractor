@@ -29,3 +29,6 @@ jobs:
     - name: Run logic (Sanity Check)
       run: |
         python llm_context.py --help
+    - name: Run tests
+      run: |
+        python -m unittest -v
